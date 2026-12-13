@@ -313,14 +313,94 @@
       </div>
     );
 
+        const categoryVisible=(c,list)=>!!c && !c.hidden && (!c.parent || list.some(p=>p.id===c.parent&&!p.hidden&&!p.parent));
+    function validTree(list){
+      return Array.isArray(list)&&list.every(c=>c&&/^CAT-[a-zA-Z0-9_-]+$/.test(c.id)&&list.filter(x=>x.id===c.id).length===1&&['ar','en','tr'].every(l=>typeof c['name_'+l]==='string'&&c['name_'+l].trim())&&(!c.parent||list.some(p=>p.id===c.parent&&!p.parent)));
+    }
+    function CategoryPanel({items,services,seed,ready,version,icon,colors}){
+      const [draft,edit]=useState(null),[note,msg]=useState(''),[busy,lock]=useState(false),[owner,login]=useState(null);
+      const drag=useRef(null), rev=useRef(version);
+      const backend=firebase.app();
+      useEffect(()=>auth.onAuthStateChanged(u=>login(u&&u.uid===ADMIN_UID?u:null)),[]);
+      const count=c=>services.filter(s=>s.categoryId===c.id).length;
+      const kids=c=>items.filter(x=>x.parent===c.id);
+      const roots=items.filter(x=>!x.parent);
+      const ordered=roots.reduce((a,c)=>a.concat(c,kids(c)),[]);
+      const field=(k,v)=>edit({...draft,[k]:v});
+      const start=c=>{rev.current=version;edit(c||{id:'',icon:'GraduationCap',color:'purple',parent:'',hidden:false});msg('')};
+      async function commit(next,del,expected=version){
+        if(!owner||busy||!ready)return;
+        if(!validTree(next))return msg('تحقق من الأسماء والقسم الرئيسي.');
+        lock(true);msg('');
+        try{
+          const store=backend.firestore(),ref=store.doc('categories/catalog');
+          if(del){
+            const links=await store.collection('services').where('categoryId','==',del.id).limit(1).get({source:'server'});
+            if(!links.empty)throw Error('linked');
+          }
+          await store.runTransaction(async tx=>{
+            const doc=await tx.get(ref);
+            if((doc.exists?doc.data().version:0)!==expected)throw Error('conflict');
+            tx.set(ref,{items:next,version:expected+1,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+          });
+          edit(null);msg('تم حفظ الأقسام')
+        }catch(e){msg(e.message==='conflict'?'تغيّرت القائمة. ألغِ التعديل ثم أعد فتحه.':e.message==='linked'?'يوجد في هذا القسم خدمات.':'تعذر الحفظ. تحقق من الاتصال وصلاحية حساب الإدارة في Firestore.')}finally{lock(false)}
+      }
+      function save(e){
+        e.preventDefault();
+        const c={...draft,id:draft.id||'CAT-'+db.collection('categories').doc().id};
+        for(const l of ['ar','en','tr']){
+          const k='name_'+l;c[k]=c[k].trim();c['desc_'+l]=(c['desc_'+l]||'').trim();
+          if(!c[k]||items.some(x=>x.id!==c.id&&(x.parent||'')===(c.parent||'')&&x[k].trim().toLowerCase()===c[k].toLowerCase()))return msg('تحقق من الأسماء المكررة أو الفارغة في اللغات الثلاث.');
+        }
+        commit(draft.id?items.map(x=>x.id===c.id?c:x):items.concat(c),null,rev.current);
+      }
+      function move(a,b){
+        if(!a||!b||a.id===b.id||(a.parent||'')!==(b.parent||''))return;
+        const list=items.slice();list.splice(items.indexOf(a),1);list.splice(items.indexOf(b),0,a);commit(list);
+      }
+      const style='glass-input w-full p-3 rounded-xl',action='px-3 py-2 rounded-xl bg-white/10 disabled:opacity-40';
+      return <section dir="rtl" className="glass-card p-5 space-y-4">
+        <div className="flex flex-wrap gap-3 items-center"><h3 className="text-xl font-black">إدارة الأقسام ({items.length})</h3>
+        </div>
+        {!ready&&<p>بانتظار تحميل الخدمات والأقسام من الخادم. التعديل متوقف حتى اكتمال الاتصال.</p>}
+        <p role="status" className="text-[#65C6B4]">{busy?'جارٍ التنفيذ…':note}</p>
+        <fieldset disabled={!owner||busy||!ready} className="space-y-4">
+        {!draft&&<button onClick={()=>start(null)} className="btn-cyan p-3 rounded-xl">+ إضافة قسم</button>}
+        {draft&&<form onSubmit={save} className="space-y-3">
+          {['ar','en','tr'].map(l=><div key={l} className="grid md:grid-cols-2 gap-2">
+            <input className={style} dir="auto" required maxLength={90} placeholder={'الاسم '+l} value={draft['name_'+l]||''} onChange={e=>field('name_'+l,e.target.value)}/>
+            <input className={style} dir="auto" maxLength={350} placeholder={'الوصف '+l} value={draft['desc_'+l]||''} onChange={e=>field('desc_'+l,e.target.value)}/>
+          </div>)}
+          <select className={style} disabled={kids(draft).length>0} value={draft.parent||''} onChange={e=>field('parent',e.target.value)}>
+          <option value="">قسم رئيسي</option>{roots.filter(x=>x.id!==draft.id).map(x=><option key={x.id} value={x.id}>{x.name_ar}</option>)}</select>
+          <div className="flex gap-2 flex-wrap">{seed.map(x=><button type="button" key={x.icon} title={x.name_ar} aria-label={x.name_ar} className={action+(draft.icon===x.icon?' ring-2 ring-white':'')} onClick={()=>field('icon',x.icon)}>{icon(x.icon,'w-6 h-6')}</button>)}</div>
+          <div className="flex gap-3">{['blue','purple','orange','green','yellow'].map(k=><button type="button" key={k} aria-label={k} className={'text-3xl '+colors(k).split(' ')[0]+(draft.color===k?' underline':'')} onClick={()=>field('color',k)}>●</button>)}</div>
+          <button className="btn-cyan p-3 rounded-xl">حفظ القسم</button> <button type="button" className={action} onClick={()=>edit(null)}>إلغاء</button>
+        </form>}
+        {!draft&&ordered.map(c=>{
+          const peers=items.filter(x=>(x.parent||'')===(c.parent||'')),i=peers.indexOf(c);
+          return <div key={c.id} draggable={!!owner&&ready&&!busy} onDragStart={()=>drag.current=c} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();move(drag.current,c);drag.current=null}} className={'flex flex-wrap gap-2 items-center border-t border-white/10 py-3 '+(c.parent?'mr-6':'')}>
+          {icon(c.icon,'w-6 h-6 '+colors(c.color).split(' ')[0])}
+          <span className="flex-1">{c.parent?'↳ ':''}{c.name_ar} · {count(c)} خدمة {!categoryVisible(c,items)&&' · مخفي'}</span>
+          <button className={action} disabled={!i} onClick={()=>move(c,peers[i-1])}>↑</button><button className={action} disabled={i===peers.length-1} onClick={()=>move(c,peers[i+1])}>↓</button>
+          <button className={action} onClick={()=>start(c)}>تعديل</button>
+          <button className={action} onClick={()=>commit(items.map(x=>x===c?{...x,hidden:!x.hidden}:x))}>{c.hidden?'إظهار':'إخفاء'}</button>
+          <button className={action} disabled={!!count(c)||!!kids(c).length} onClick={()=>{if(window.confirm('حذف القسم الفارغ '+c.name_ar+'؟'))commit(items.filter(x=>x!==c),c)}}>حذف</button></div>
+        })}
+        </fieldset></section>
+    }
+
+    const ADMIN_UID='0mDuxh02B4ZZFWVk9MkqXDRFz932';
     function App() {
+      const [isAdmin,setIsAdmin]=useState(false);
       const [lang, setLang] = useState('ar');
       const t = (key) => (locales[lang] && locales[lang][key]) ? locales[lang][key] : locales['ar'][key];
       const [currentView, setCurrentView] = useState('mainHub');
       const [showWelcomePromo, setShowWelcomePromo] = useState(false);
       
       const [userData, setUserData] = useState(() => {
-          const saved = localStorage.getItem('nexoraSession');
+          const saved = null;
           return saved ? JSON.parse(saved) : null;
       }); 
       
@@ -342,13 +422,14 @@
          return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
       };
 
-      const defaultCategories = [
+      const seedCategories = [
          { id: 'CAT-001', name_ar: 'البرمجة والتطوير', name_en: 'Development', name_tr: 'Geliştirme', icon: 'Code', color: 'blue' },
          { id: 'CAT-002', name_ar: 'تصميم وإبداع', name_en: 'Design & Creativity', name_tr: 'Tasarım ve Yaratıcılık', icon: 'PenTool', color: 'purple' },
          { id: 'CAT-003', name_ar: 'تسويق رقمي', name_en: 'Digital Marketing', name_tr: 'Dijital Pazarlama', icon: 'Megaphone', color: 'cyan' },
          { id: 'CAT-004', name_ar: 'شحن ألعاب', name_en: 'Game Top-up', name_tr: 'Oyun Yükleme', icon: 'ShoppingBag', color: 'orange' },
          { id: 'CAT-005', name_ar: 'اشتراكات برامج', name_en: 'Software Subscriptions', name_tr: 'Yazılım Abonelikleri', icon: 'ShieldCheck', color: 'green' },
          { id: 'CAT-006', name_ar: 'خدمات طلابية', name_en: 'Student Services', name_tr: 'Öğrenci Hizmetleri', icon: 'FileText', color: 'indigo' },
+         { id: 'CAT-013', name_ar: 'الجامعة الافتراضية السورية (SVU)', name_en: 'Syrian Virtual University (SVU)', name_tr: 'Suriye Sanal Üniversitesi (SVU)', icon: 'GraduationCap', color: 'purple' },
          { id: 'CAT-007', name_ar: 'فواتير', name_en: 'Invoices', name_tr: 'Faturalar', icon: 'Activity', color: 'yellow' },
          { id: 'CAT-008', name_ar: 'شبكة إنترنت', name_en: 'Internet Network', name_tr: 'İnternet Ağı', icon: 'Headphones', color: 'blue' },
          { id: 'CAT-009', name_ar: 'خدمات سياحية', name_en: 'Tourism Services', name_tr: 'Turizm Hizmetleri', icon: 'Plane', color: 'cyan' },
@@ -357,12 +438,24 @@
          { id: 'CAT-012', name_ar: 'دورات تعليمية اونلاين', name_en: 'Online Courses', name_tr: 'Çevrimiçi Kurslar', icon: 'BookOpen', color: 'orange' }
       ];
       
-      const [services, setServices] = useState([]);
+      
+      const [catalog,setCatalog]=useState({items:seedCategories,version:0,ready:false});
+      const defaultCategories=catalog.items;
+      const [allServices,setServices]=useState([]);
+      const services=React.useMemo(()=>currentView==='adminDashboard'?allServices:allServices.filter(s=>categoryVisible(defaultCategories.find(c=>c.id===s.categoryId),defaultCategories)),[allServices,currentView,defaultCategories]);
+      useEffect(()=>db.doc('categories/catalog').onSnapshot({includeMetadataChanges:true},doc=>{
+        const data=doc.exists?doc.data():{items:seedCategories,version:0};
+        if(validTree(data.items)&&Number.isInteger(data.version))setCatalog({...data,ready:!doc.metadata.fromCache});
+        else setCatalog(p=>({...p,ready:false}));
+      },()=>setCatalog(p=>({...p,ready:false}))),[]);
+      const catLabel=c=>(c.parent?((defaultCategories.find(p=>p.id===c.parent)||{})['name_'+lang]+' / '):'')+c['name_'+lang];
+      const [serviceReady,setServiceReady]=useState(false);
+
       const [activeCategory, setActiveCategory] = useState(null);
       const [isFetchingServices, setIsFetchingServices] = useState(true);
 
       const [cart, setCart] = useState(() => {
-          const saved = localStorage.getItem('nexoraCart');
+          const saved = null;
           return saved ? JSON.parse(saved) : [];
       });
       const [isCartOpen, setIsCartOpen] = useState(false);
@@ -392,6 +485,7 @@
       
       // --- حالات المرحلة الأولى: الفلترة والإشعارات (2026) ---
       const [adminServiceFilter, setAdminServiceFilter] = useState('all'); 
+      useEffect(()=>{if(!defaultCategories.some(c=>c.id===newItem.categoryId)&&defaultCategories.length)setNewItem(p=>({...p,categoryId:defaultCategories[0].id}));if(adminServiceFilter!=='all'&&!defaultCategories.some(c=>c.id===adminServiceFilter))setAdminServiceFilter('all')},[defaultCategories,newItem.categoryId,adminServiceFilter]);
       const [liveNotification, setLiveNotification] = useState(null); 
 
       // --- حالات المرحلة الثانية: العروض الخاطفة ---
@@ -468,20 +562,20 @@
           if (userData) {
               const sessionData = { ...userData };
               delete sessionData.password;
-              localStorage.setItem('nexoraSession', JSON.stringify(sessionData));
+              void 0;
           } else {
-              localStorage.removeItem('nexoraSession');
+              void 0;
           }
       }, [userData]);
 
       useEffect(() => {
-          localStorage.setItem('nexoraCart', JSON.stringify(cart));
+          void 0;
       }, [cart]);
 
       // التحقق من حالة المصادقة قبل جلب أي بيانات من Firestore
       useEffect(() => {
           const unsubscribe = auth.onAuthStateChanged((user) => {
-              setIsAuthReady(true);
+              setIsAdmin(!!user && user.uid===ADMIN_UID);setIsAuthReady(true);
           });
           return () => unsubscribe();
       }, []);
@@ -550,7 +644,7 @@
       // --- جلب التقييمات العامة (Approved) وعرضها للزوار ---
       useEffect(() => {
           if (!isAuthReady) return;
-          const unsub = db.collection('testimonials').where('status', '==', 'approved').onSnapshot(snap => {
+          if(!isAdmin)return; const unsub = db.collection('testimonials').where('status', '==', 'approved').onSnapshot(snap => {
               const tests = [];
               snap.forEach(doc => tests.push({id: doc.id, ...doc.data()}));
               tests.sort((a, b) => b.timestamp - a.timestamp);
@@ -573,7 +667,7 @@
         if (!isAuthReady) return; // انتظار جاهزية المصادقة لتجنب أخطاء Firestore
 
         // تم تحويل جلب الإعدادات إلى onSnapshot ليتم تحديث العروض الخاطفة وسعر الصرف لحظياً لجميع الزوار
-        const unsubscribeGlobals = db.collection('settings').doc('globals').onSnapshot((doc) => {
+        const unsubscribeGlobals = !isAdmin ? ()=>{} : db.collection('settings').doc('globals').onSnapshot((doc) => {
             if (doc.exists) {
                 const data = doc.data();
                 if (data.exchangeRate) { setExchangeRate(data.exchangeRate); setNewExchangeRateInput(data.exchangeRate); }
@@ -582,37 +676,40 @@
             }
         }, (error) => console.error("Error loading settings", error));
 
-        const unsubscribeServices = db.collection('services').onSnapshot((snapshot) => {
+        const unsubscribeServices = db.collection('services').onSnapshot({includeMetadataChanges:true},(snapshot) => { setServiceReady(!snapshot.metadata.fromCache);
            const servs = [];
            snapshot.forEach(doc => servs.push({ id: doc.id, ...doc.data() }));
            setServices(servs); setIsFetchingServices(false);
         });
 
+        return ()=>{unsubscribeServices();unsubscribeGlobals()};
+      },[isAuthReady,isAdmin]);
+      useEffect(()=>{
         const handleHashChange = () => {
             const hash = window.location.hash;
             if(hash.includes('admin-gateway')) { setShowAdminLogin(true); } 
             else if (hash.startsWith('#/cat-')) {
                 const catId = hash.replace('#/cat-', '');
                 const foundCat = defaultCategories.find(c => c.id === catId);
-                if (foundCat) { setActiveCategory(foundCat); setCurrentView('mainHub'); } 
+                if (categoryVisible(foundCat,defaultCategories)) { setActiveCategory(foundCat); setCurrentView('mainHub'); } 
                 else { setCurrentView('mainHub'); setActiveCategory(null); }
             } else if (hash === '#/login') { setCurrentView('login'); setActiveCategory(null);
             } else if (hash === '#/register') { setCurrentView('register'); setActiveCategory(null);
             } else if (hash === '#/about') { setCurrentView('about'); setActiveCategory(null);
             } else if (hash === '#/terms') { setCurrentView('terms'); setActiveCategory(null);
             } else if (hash === '#/wallet') { setCurrentView('wallet'); setActiveCategory(null);
-            } else if (hash === '#admin-dashboard') { setCurrentView('adminDashboard'); setShowAdminLogin(false);
+            } else if (hash === '#admin-dashboard') { setCurrentView(isAdmin?'adminDashboard':'mainHub'); setShowAdminLogin(!isAdmin);
             } else { setCurrentView('mainHub'); setActiveCategory(null); }
         };
 
         window.addEventListener('hashchange', handleHashChange);
         handleHashChange(); 
 
-        return () => { window.removeEventListener('hashchange', handleHashChange); unsubscribeServices(); unsubscribeGlobals(); };
-      }, [isAuthReady]);
+        return ()=>window.removeEventListener('hashchange',handleHashChange);
+      },[defaultCategories,isAuthReady,isAdmin]);
 
       useEffect(() => {
-        if (!showAdminLogin && currentView === 'adminDashboard') {
+        if (isAdmin && !showAdminLogin && currentView === 'adminDashboard') {
             const unsubscribeOrders = db.collection('requests').onSnapshot((snapshot) => {
                 const allTasks = [];
                 snapshot.forEach(doc => allTasks.push({ id: doc.id, ...doc.data() }));
@@ -642,7 +739,7 @@
 
             return () => { unsubscribeOrders(); unsubscribeClients(); unsubscribeTestimonials(); };
         }
-      }, [currentView, showAdminLogin]);
+      }, [currentView, showAdminLogin,isAdmin]);
 
       useEffect(() => {
          if (userData && userData.serialId) {
@@ -755,9 +852,9 @@
       const handleFactoryReset = () => {
          showPrompt('⚠️ تحذير خطير: سيتم مسح كافة بيانات العملاء، الطلبات، والخدمات. هذا الإجراء نهائي! أدخل الرمز السري للتأكيد:', async (pin) => {
              const settingsDoc = await db.collection('settings').doc('globals').get();
-             const correctPin = settingsDoc.exists && settingsDoc.data().adminPin ? settingsDoc.data().adminPin : '2026';
+             const correctPin = settingsDoc.exists && settingsDoc.data().adminPin ? settingsDoc.data().adminPin : null;
              
-             if (pin !== correctPin) return showAlert('إلغاء الإجراء: الرمز السري غير صحيح.');
+             if (!correctPin || pin !== correctPin) return showAlert('إلغاء الإجراء: الرمز السري غير صحيح.');
              
              setLoading(true); setToastMessage('جاري مسح النظام بالكامل... الرجاء عدم إغلاق الصفحة.');
              try {
@@ -888,7 +985,7 @@
       const logout = () => {
         showConfirm('هل أنت متأكد من تسجيل الخروج؟', async () => {
             await auth.signOut();
-            localStorage.removeItem('nexoraSession'); setUserData(null); setCart([]); changeView('mainHub');
+            void 0; setUserData(null); setCart([]); changeView('mainHub');
         });
       };
 
@@ -1042,7 +1139,7 @@
          setLoading(false); setTimeout(() => setToastMessage(''), 4000);
       };
 
-      const handleAddToCart = (item) => {
+      const handleAddToCart = (item) => { return showAlert(maintenance);
         setCart((prev) => [...prev, item]);
         const itemName = item[`name_${lang}`] || item.name_ar || item.name || 'خدمة';
         setToastMessage(`تمت إضافة "${itemName}" للسلة`); setTimeout(() => setToastMessage(''), 3000);
@@ -1054,6 +1151,7 @@
       };
 
       const handleCheckoutFromWallet = async () => {
+          if(!catalog.ready || !serviceReady || cart.some(item=>!services.some(s=>s.id===item.id))) return showAlert('تحقق من اتصالك وتوفر خدمات السلة');
           const rawTotal = cart.reduce((sum, item) => sum + (parseFloat(item.price) || 0), 0);
           const percentVal = parseFloat(discountInfo.percent) || 0;
           const finalTotal = discountInfo.active ? rawTotal - (rawTotal * (percentVal / 100)) : rawTotal;
@@ -1101,15 +1199,18 @@
           setLoading(false); setTimeout(() => setToastMessage(''), 4000);
       };
 
-      const handleAdminLogin = async (e) => {
-        e.preventDefault(); setLoading(true);
-        try {
-            const settingsDoc = await db.collection('settings').doc('globals').get();
-            const correctPin = settingsDoc.exists && settingsDoc.data().adminPin ? settingsDoc.data().adminPin : '2026';
-            if (adminPin === correctPin) { setShowAdminLogin(false); setCurrentView('adminDashboard'); window.location.hash = '#admin-dashboard'; } 
-            else { showAlert('الرمز السري غير صحيح.'); }
-        } catch(error) { showAlert('حدث خطأ في الاتصال بالخادم.'); }
-        setLoading(false);
+      const handleAdminLogin = async e=>{
+        e.preventDefault();
+        const email=e.target.elements.email.value.trim();
+        setLoading(true);
+        try{
+          await auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+          const credential=await auth.signInWithEmailAndPassword(email,adminPin);
+          if(credential.user.uid!==ADMIN_UID){await auth.signOut();throw Error('denied')}
+          setUserData(null); setCart([]);setIsAdmin(true);setShowAdminLogin(false);
+          window.location.hash='#admin-dashboard';
+        }catch(err){window.alert('تعذر دخول الإدارة. تحقق من الحساب والصلاحيات.')}
+        finally{setAdminPin('');setLoading(false)}
       };
 
       const handleUpdateClientData = async (e) => {
@@ -1206,7 +1307,7 @@
       };
 
       const handleAddOrUpdateItem = async () => {
-        if (!newItem.name_ar || !newItem.categoryId) return showAlert('يرجى إدخال الاسم باللغة العربية على الأقل');
+        if (!newItem.name_ar || !defaultCategories.some(c=>c.id===newItem.categoryId)) return showAlert('يرجى إدخال الاسم باللغة العربية على الأقل');
         setLoading(true);
         try {
             const serviceData = {
@@ -1365,6 +1466,7 @@
             case 'Plane': return <PlaneIcon className={className}/>;
             case 'CreditCard': return <CreditCardIcon className={className}/>;
             case 'Monitor': return <MonitorIcon className={className}/>;
+            case 'GraduationCap': return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true"><path d="M2 9l10-5 10 5-10 5z M6 11v6q6 5 12 0v-6 M22 9v7"/></svg>;
             case 'BookOpen': return <BookOpenIcon className={className}/>;
             default: return <ShoppingBagIcon className={className}/>; 
          }
@@ -1636,6 +1738,7 @@
          );
       };
 
+      const maintenance=lang==='ar'?'التصفح متاح. حسابات العملاء والطلبات والمحفظة متوقفة مؤقتاً للصيانة.':lang==='tr'?'Katalog açık. Hesaplar, siparişler ve cüzdan geçici olarak kapalı.':'Browsing is available. Accounts, orders and wallets are temporarily paused.';
       const renderMainHub = () => (
         <div className="min-h-screen max-w-6xl mx-auto p-4 md:p-8 pt-12 relative z-10 animate-[fadeIn_0.5s_ease-out] flex flex-col justify-between">
           <div>
@@ -1756,7 +1859,7 @@
             <div id="services-section" className="mb-12">
                <h3 className={`text-2xl font-black text-white mb-6 border-${lang==='ar'?'r':'l'}-4 border-[#E58B5B] p${lang==='ar'?'r':'l'}-4`}>{t('servicesCats')}</h3>
                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 mb-16">
-                  {defaultCategories.map((cat, idx) => {
+                  {defaultCategories.filter(c=>!c.parent&&!c.hidden).map((cat, idx) => {
                      const colorClass = getColorClasses(cat.color);
                      const catName = cat[`name_${lang}`] || cat.name_ar || cat.name;
                      return (
@@ -1764,7 +1867,7 @@
                          <div className={`w-14 h-14 rounded-xl flex items-center justify-center mb-4 transition-transform group-hover:scale-110 border ${colorClass.split(' ')[1]} ${colorClass.split(' ')[2]}`}>
                            {getIconComponent(cat.icon, `w-7 h-7 ${colorClass.split(' ')[0]}`)}
                          </div>
-                         <h3 className="font-bold text-sm text-[#F1F5F4] group-hover:text-white transition-colors">{catName}</h3>
+                         <h3 className="font-bold text-sm text-[#F1F5F4] group-hover:text-white transition-colors">{catName}</h3>{cat['desc_'+lang]&&<p className="text-xs mt-2">{cat['desc_'+lang]}</p>}
                        </div>
                      )
                   })}
@@ -1933,6 +2036,10 @@
                   </div>
                </div>
 
+               {activeCategory.parent&&<button className="mb-4 text-[#E58B5B]" onClick={()=>changeView('mainHub',defaultCategories.find(c=>c.id===activeCategory.parent))}>{catLabel(activeCategory).split(' / ')[0]}</button>}
+               {activeCategory['desc_'+lang]&&<p className="mb-5">{activeCategory['desc_'+lang]}</p>}
+               <div className="flex gap-3 flex-wrap">{defaultCategories.filter(c=>c.parent===activeCategory.id&&!c.hidden).map(c=><button key={c.id} className="glass-card p-4 mb-6" onClick={()=>changeView('mainHub',c)}>{getIconComponent(c.icon,'w-6 h-6 '+getColorClasses(c.color).split(' ')[0])}{c['name_'+lang]}</button>)}</div>
+               {activeCategory.id === 'CAT-013' && <p className="mb-6 text-sm text-white">{lang === 'ar' ? 'تقدّم نيكسورا خدمات دعم مستقلة لطلاب الجامعة الافتراضية السورية، ولا تمثّل الجامعة رسمياً.' : lang === 'tr' ? 'Nexora, Suriye Sanal Üniversitesi öğrencilerine bağımsız destek sunar ve üniversiteyi resmen temsil etmez.' : 'Nexora provides independent support for SVU students and does not officially represent the university.'}</p>}
                {/* شريط البحث الذكي */}
                {catServices.length > 0 && (
                    <div className="relative mb-10 max-w-2xl mx-auto animate-[fadeIn_0.4s_ease-out]">
@@ -2085,13 +2192,14 @@
 
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
             <div><h2 className="text-3xl font-black text-[#E58B5B] flex items-center gap-3"><SettingsIcon className="w-8 h-8"/> {t('adminDash')}</h2></div>
-            <button onClick={() => { window.location.hash = ''; setCurrentView('mainHub'); }} className="glass-card px-4 py-2 text-sm font-bold text-red-400 hover:bg-red-500/10 border border-red-500/20 transition-colors">{t('endSession')}</button>
+            <button onClick={async()=>{await auth.signOut();window.location.replace(window.location.pathname);window.location.reload()}} className="glass-card px-4 py-2 text-sm font-bold text-red-400 hover:bg-red-500/10 border border-red-500/20 transition-colors">{t('endSession')}</button>
           </div>
 
           <div className="flex overflow-x-auto bg-black/40 rounded-xl p-1 mb-8 border border-white/5 w-full gap-1 scrollbar-hide">
              <button onClick={() => setAdminViewSection('overview')} className={`px-6 py-3 text-sm font-bold rounded-lg whitespace-nowrap transition-all ${adminViewSection === 'overview' ? 'bg-[#E58B5B]/20 text-[#E58B5B]' : 'text-[#B5C8CB] hover:text-white'}`}><ActivityIcon className="w-4 h-4 inline mx-2"/> {t('overview')}</button>
              <button onClick={() => setAdminViewSection('clients')} className={`px-6 py-3 text-sm font-bold rounded-lg whitespace-nowrap transition-all ${adminViewSection === 'clients' ? 'bg-[#E58B5B]/20 text-[#E58B5B]' : 'text-[#B5C8CB] hover:text-white'}`}><UsersIcon className="w-4 h-4 inline mx-2"/> {t('clientsDb')}</button>
              <button onClick={() => setAdminViewSection('catalog')} className={`px-6 py-3 text-sm font-bold rounded-lg whitespace-nowrap transition-all ${adminViewSection === 'catalog' ? 'bg-[#E58B5B]/20 text-[#E58B5B]' : 'text-[#B5C8CB] hover:text-white'}`}><ShoppingBagIcon className="w-4 h-4 inline mx-2"/> {t('catalog')}</button>
+             <button onClick={() => setAdminViewSection('categories')} className={`px-6 py-3 text-sm font-bold rounded-lg whitespace-nowrap transition-all ${adminViewSection === 'categories' ? 'bg-[#E58B5B]/20 text-[#E58B5B]' : 'text-[#B5C8CB] hover:text-white'}`}>إدارة الأقسام</button>
              <button onClick={() => setAdminViewSection('orders')} className={`relative px-6 py-3 text-sm font-bold rounded-lg whitespace-nowrap transition-all ${adminViewSection === 'orders' ? 'bg-[#E58B5B]/20 text-[#E58B5B]' : 'text-[#B5C8CB] hover:text-white'}`}>
                 <FileTextIcon className="w-4 h-4 inline mx-2"/> {t('ordersAdmin')}
                 {pendingCount > 0 && <span className="absolute top-2 right-2 flex h-3 w-3"><span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span><span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500"></span></span>}
@@ -2156,13 +2264,14 @@
             </div>
           )}
 
+          {adminViewSection==='categories'&&<CategoryPanel items={defaultCategories} services={allServices} seed={seedCategories} ready={catalog.ready&&serviceReady} version={catalog.version} icon={getIconComponent} colors={getColorClasses}/>}
           {adminViewSection === 'catalog' && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
               <div className="glass-card p-6 h-fit border-t-4 border-t-[#E58B5B]" id="service-form">
                  <h3 className="text-xl font-bold mb-4 text-[#E58B5B]">{editingServiceId ? t('updateService') : t('addService')}</h3>
                  <div className="space-y-4">
                     <select className="glass-input w-full rounded-xl py-3 px-4 text-sm font-bold outline-none" value={newItem.categoryId} onChange={e=>setNewItem({...newItem, categoryId: e.target.value})}>
-                       {defaultCategories.map(c => <option key={c.id} value={c.id} className="bg-[#071B22] text-white">{c[`name_${lang}`] || c.name_ar}</option>)}
+                       {defaultCategories.map(c => <option key={c.id} value={c.id} className="bg-[#071B22] text-white">{catLabel(c)}</option>)}
                     </select>
                     
                     <div className="flex gap-2 bg-black/30 p-1 rounded-xl border border-white/10">
@@ -2193,7 +2302,7 @@
                           <option value="all" className="bg-[#071B22] text-white">جميع الأقسام ({services.length})</option>
                           {defaultCategories.map(c => (
                               <option key={c.id} value={c.id} className="bg-[#071B22] text-white">
-                                  {c[`name_${lang}`] || c.name_ar}
+                                  {catLabel(c)}
                               </option>
                           ))}
                       </select>
@@ -2539,15 +2648,15 @@
           
           {isCartOpen && renderCartModal()}
           
-          <div className="flex-grow">
-            {currentView === 'login' && !showAdminLogin && renderLogin()}
-            {currentView === 'register' && !showAdminLogin && renderRegister()}
+          <div className="flex-grow">{currentView!=="adminDashboard"&&!showAdminLogin&&<div className="text-center p-4 text-[#E58B5B]">{maintenance}</div>}
+            {currentView === 'login' && !showAdminLogin && <button className="btn-cyan p-4" onClick={()=>changeView('mainHub')}>{lang==='ar'?'العودة':'Back'}</button>}
+            {currentView === 'register' && !showAdminLogin && <button className="btn-cyan p-4" onClick={()=>changeView('mainHub')}>{lang==='ar'?'العودة':'Back'}</button>}
             {currentView === 'about' && !showAdminLogin && renderAbout()}
             {currentView === 'terms' && !showAdminLogin && renderTerms()}
-            {currentView === 'wallet' && !showAdminLogin && renderWallet()}
+            {currentView === 'wallet' && !showAdminLogin && <button className="btn-cyan p-4" onClick={()=>changeView('mainHub')}>{lang==='ar'?'العودة':'Back'}</button>}
             {currentView === 'mainHub' && !activeCategory && !showAdminLogin && renderMainHub()}
             {currentView === 'mainHub' && activeCategory && !showAdminLogin && renderCategoryView()}
-            {currentView === 'adminDashboard' && renderAdminDashboard()}
+            {isAdmin && currentView === 'adminDashboard' && renderAdminDashboard()}
           </div>
 
           {showAdminLogin && currentView !== 'adminDashboard' && (
@@ -2555,9 +2664,10 @@
                <div className="glass-card w-full max-w-sm p-8 text-center border-red-500/50 shadow-[0_0_40px_rgba(239,68,68,0.2)]">
                   <LockIcon className="w-10 h-10 text-red-500 mx-auto mb-4" />
                   <h3 className="text-xl font-bold mb-2">{t('adminGateway')}</h3>
-                  <p className="text-sm text-[#B5C8CB] mb-6">{t('adminMsg')}</p>
+                  <p className="text-sm text-[#B5C8CB] mb-6">{lang==='ar'?'أدخل بريد المسؤول وكلمة مرور Firebase':lang==='tr'?'Yönetici e-postası ve Firebase şifresi':'Administrator email and Firebase password'}</p>
                   <form onSubmit={handleAdminLogin}>
-                    <input type="password" placeholder="PIN" className="glass-input w-full rounded-xl py-3 text-center tracking-widest font-bold mb-4" value={adminPin} onChange={e=>setAdminPin(e.target.value)} />
+                    <input type="email" name="email" autoComplete="username" required placeholder="Email" className="glass-input w-full rounded-xl p-3 mb-4"/>
+                    <input type="password" required autoComplete="current-password" placeholder="Password" className="glass-input w-full rounded-xl py-3 text-center tracking-widest font-bold mb-4" value={adminPin} onChange={e=>setAdminPin(e.target.value)} />
                     <div className="flex gap-2">
                        <button type="button" onClick={() => setShowAdminLogin(false)} className="flex-1 py-3 rounded-xl border border-white/10 text-[#B5C8CB]">{t('cancel')}</button>
                        <button type="submit" disabled={loading} className="flex-1 bg-red-500/20 text-red-400 font-bold py-3 rounded-xl border border-red-500/30">{t('safeLogin')}</button>
