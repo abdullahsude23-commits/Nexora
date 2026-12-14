@@ -16,6 +16,10 @@ const firebaseConfig = {
 if (!firebase.apps.length) {
   firebase.initializeApp(firebaseConfig);
 }
+if (["nexora-syria.com","www.nexora-syria.com"].includes(location.hostname)) {
+  const provider = new firebase.appCheck.ReCaptchaEnterpriseProvider("6LecOEcuAAAAAJWu_0y57RexwqWj-WxnlsuAxaZi");
+  firebase.appCheck().activate(provider, true);
+}
 const db = firebase.firestore();
 db.settings({
   experimentalForceLongPolling: true
