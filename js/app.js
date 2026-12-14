@@ -289,19 +289,32 @@ function App() {
     let stop = () => {};
     localStorage.removeItem('nexoraSession');
     localStorage.removeItem('nexoraCart');
+    let previousUser;
     const unsubscribe = auth.onAuthStateChanged(user => {
+      const changed = previousUser !== user;
+      previousUser = user;
+      setIsAdmin(false);
+      setIsAuthReady(false);
+      setAdminTasks([]);
+      setAdminClients([]);
+      setAdminTestimonials([]);
+      setEditingClient(null);
+      setAdminCustomPrice({});
+      setGiftAmounts({});
+      previousTaskCount.current = 0;
       stop();
       setUserData(null);
-      setCart([]);
+      if (changed) setCart([]);
       setUserRequests([]);
       setUserTransactions([]);
       setHasSubmittedReview(false);
-      if (user && user.uid !== ADMIN_UID) {
+      const admin = !!user && user.uid === ADMIN_UID;
+      if (user && !admin) {
         stop = db.collection('clientsV2').doc(user.uid).onSnapshot(d => {
           if (auth.currentUser && auth.currentUser.uid === user.uid) setUserData(d.exists ? d.data() : null);
         });
       }
-      setIsAdmin(!!user && user.uid === ADMIN_UID);
+      setIsAdmin(admin);
       setIsAuthReady(true);
     });
     return () => {
@@ -464,8 +477,8 @@ function App() {
       const unsubscribeOrders = db.collection('requestsV2').onSnapshot(snapshot => {
         const allTasks = [];
         snapshot.forEach(doc => allTasks.push({
-          id: doc.id,
-          ...doc.data()
+          ...doc.data(),
+          id: doc.id
         }));
         allTasks.sort((a, b) => b.timestamp - a.timestamp);
         if (previousTaskCount.current !== 0 && allTasks.length > previousTaskCount.current) {
@@ -478,8 +491,8 @@ function App() {
       const unsubscribeClients = db.collection('clientsV2').onSnapshot(snapshot => {
         const clients = [];
         snapshot.forEach(doc => clients.push({
-          id: doc.id,
-          ...doc.data()
+          ...doc.data(),
+          id: doc.id
         }));
         clients.sort((a, b) => b.timestamp - a.timestamp);
         setAdminClients(clients);
@@ -487,8 +500,8 @@ function App() {
       const unsubscribeTestimonials = db.collection('testimonialsV2').onSnapshot(snapshot => {
         const tests = [];
         snapshot.forEach(doc => tests.push({
-          id: doc.id,
-          ...doc.data()
+          ...doc.data(),
+          id: doc.id
         }));
         tests.sort((a, b) => b.timestamp - a.timestamp);
         setAdminTestimonials(tests);
@@ -505,8 +518,8 @@ function App() {
       const unsubscribeUserReqs = db.collection('requestsV2').where('serialId', '==', userData.serialId).onSnapshot(snapshot => {
         const reqs = [];
         snapshot.forEach(doc => reqs.push({
-          id: doc.id,
-          ...doc.data()
+          ...doc.data(),
+          id: doc.id
         }));
         reqs.sort((a, b) => b.timestamp - a.timestamp);
         setUserRequests(reqs);
@@ -514,8 +527,8 @@ function App() {
       const unsubscribeTrans = db.collection('transactionsV2').where('serialId', '==', userData.serialId).onSnapshot(snapshot => {
         const trans = [];
         snapshot.forEach(doc => trans.push({
-          id: doc.id,
-          ...doc.data()
+          ...doc.data(),
+          id: doc.id
         }));
         trans.sort((a, b) => b.timestamp - a.timestamp);
         setUserTransactions(trans);
@@ -547,10 +560,11 @@ function App() {
     return matchingTier ? parseFloat(matchingTier.bonus) : 0;
   };
   const generatePDFInvoice = raw => {
+    if (!raw.id || typeof html2pdf !== 'function') return showAlert('تعذر إنشاء المستند. تحقق من رقم الطلب وتحميل مكتبة PDF.');
     const order = {
       ...raw
     };
-    for (const k of ['serialId', 'dateString', 'clientName', 'status', 'details']) order[k] = String(raw[k] ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    for (const k of ['id', 'serialId', 'dateString', 'clientName', 'status', 'details']) order[k] = String(raw[k] ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     const element = document.createElement('div');
     const isAr = lang === 'ar';
     element.innerHTML = `
@@ -561,7 +575,7 @@ function App() {
                </div>
                <table style="width: 100%; border-collapse: collapse; margin-bottom: 30px; font-size: 15px;">
                   <tr>
-                     <td style="padding: 10px; width: 50%;"><strong>رقم الفاتورة (Invoice ID):</strong><br> ${order.serialId}</td>
+                     <td style="padding: 10px; width: 50%;"><strong>رقم الفاتورة (Invoice ID):</strong><br> NX-INV-${order.id}</td>
                      <td style="padding: 10px; text-align: ${isAr ? 'left' : 'right'}; width: 50%;"><strong>تاريخ الإصدار (Date):</strong><br> ${order.dateString}</td>
                   </tr>
                   <tr>
@@ -585,7 +599,7 @@ function App() {
          `;
     const opt = {
       margin: 0,
-      filename: `Invoice_${order.serialId}.pdf`,
+      filename: `NX-INV-${order.id}.pdf`,
       image: {
         type: 'jpeg',
         quality: 0.98
@@ -618,9 +632,9 @@ function App() {
       });
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
-      link.download = `NEXORA_Backup_${new Date().toLocaleDateString('en-GB')}.csv`;
+      link.download = `NEXORA_Report_${new Date().toLocaleDateString('en-GB')}.csv`;
       link.click();
-      setToastMessage('تم تحميل النسخة الاحتياطية بنجاح!');
+      setToastMessage('تم طلب تنزيل تقرير العملاء والطلبات');
     } catch (e) {
       showAlert('حدث خطأ أثناء تصدير البيانات.');
     }
@@ -1836,10 +1850,10 @@ function App() {
       className: "text-left"
     }, React.createElement("p", {
       className: "text-xs mb-1 font-bold"
-    }, tr.type.includes('إيداع') || tr.type.includes('استرداد') ? t('deposit') : t('withdraw')), React.createElement("p", {
-      className: `text-lg font-black ${tr.type.includes('سداد') ? 'text-red-400' : 'text-emerald-400'}`,
+    }, tr.type.includes('استرداد') ? t('refund') : tr.type.includes('إيداع') ? t('deposit') : t('withdraw')), React.createElement("p", {
+      className: `text-lg font-black ${(tr.type.includes('خصم') || tr.type.includes('سداد')) ? 'text-red-400' : 'text-emerald-400'}`,
       dir: "ltr"
-    }, tr.type.includes('سداد') ? '-' : '+', "$", parseFloat(tr.amount).toLocaleString('en-US', {
+    }, (tr.type.includes('خصم') || tr.type.includes('سداد')) ? '-' : '+', "$", parseFloat(tr.amount).toLocaleString('en-US', {
       maximumFractionDigits: 2
     })))))))));
   };
@@ -3277,15 +3291,15 @@ function App() {
       className: "bg-black/30 p-6 rounded-xl border border-white/5"
     }, React.createElement("h4", {
       className: "font-bold text-emerald-400 mb-2"
-    }, "\u062A\u0635\u062F\u064A\u0631 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A (\u0627\u0644\u0646\u0633\u062E \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A)"), React.createElement("p", {
+    }, "تقرير العملاء والطلبات"), React.createElement("p", {
       className: "text-xs text-[#B5C8CB] mb-4"
-    }, "\u062A\u062D\u0645\u064A\u0644 \u0643\u0627\u0641\u0629 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0639\u0645\u0644\u0627\u0621 \u0648\u0627\u0644\u0637\u0644\u0628\u0627\u062A \u0643\u0645\u0644\u0641 CSV \u0642\u0627\u0628\u0644 \u0644\u0644\u0641\u062A\u062D \u0641\u064A \u0628\u0631\u0646\u0627\u0645\u062C Excel."), React.createElement("button", {
+    }, "تصدير البيانات المحملة فقط. لا يصلح هذا التقرير لاستعادة النظام."), React.createElement("button", {
       onClick: handleExportData,
       disabled: loading,
       className: "w-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/30 py-3 rounded-lg font-bold flex items-center justify-center gap-2"
     }, React.createElement(DownloadIcon, {
       className: "w-5 h-5"
-    }), " \u062A\u0635\u062F\u064A\u0631 \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A (Excel)")), React.createElement("div", {
+    }), " تنزيل CSV")), React.createElement("div", {
       className: "bg-black/30 p-6 rounded-xl border border-red-500/10"
     }, React.createElement("h4", {
       className: "font-bold text-red-500 mb-2"
